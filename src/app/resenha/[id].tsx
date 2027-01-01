@@ -26,7 +26,6 @@ import {
 } from "../../components/MessageArcMenu";
 import { supabase } from "../../lib/supabase";
 import { useThemePreference } from "../../lib/theme-preference";
-
 const palette = {
   light: {
     bg: "#FFFFFF",
@@ -74,6 +73,9 @@ interface MessageRow {
   content: string;
   created_at: string;
   pending?: boolean;
+  reply_to_id?: string | null;
+  reply_to_sender_id?: string | null;
+  reply_to_content?: string | null;
 }
 
 interface PickedAvatar {
@@ -318,7 +320,9 @@ export default function ResenhaRoomScreen() {
 
       const { data: messagesData } = await supabase
         .from("chat_messages")
-        .select("id, group_id, sender_id, content, created_at")
+        .select(
+          "id, group_id, sender_id, content, created_at, reply_to_id, reply_to_sender_id, reply_to_content",
+        )
         .eq("group_id", groupId)
         .order("created_at", { ascending: true })
         .limit(120);
@@ -713,6 +717,7 @@ export default function ResenhaRoomScreen() {
       return;
     }
 
+    const activeReply = replyTo;
     const tempId = `temp-${Date.now()}`;
     const optimistic: MessageRow = {
       id: tempId,
@@ -721,9 +726,13 @@ export default function ResenhaRoomScreen() {
       content,
       created_at: new Date().toISOString(),
       pending: true,
+      reply_to_id: activeReply?.id ?? null,
+      reply_to_sender_id: activeReply?.sender_id ?? null,
+      reply_to_content: activeReply?.content ?? null,
     };
 
     setDraft("");
+    setReplyTo(null);
     setErrorMsg(null);
     setSending(true);
     setMessages((prev) => [...prev, optimistic]);
@@ -735,8 +744,13 @@ export default function ResenhaRoomScreen() {
           group_id: groupId,
           sender_id: uid,
           content,
+          reply_to_id: activeReply?.id ?? null,
+          reply_to_sender_id: activeReply?.sender_id ?? null,
+          reply_to_content: activeReply?.content ?? null,
         })
-        .select("id, group_id, sender_id, content, created_at")
+        .select(
+          "id, group_id, sender_id, content, created_at, reply_to_id, reply_to_sender_id, reply_to_content",
+        )
         .single();
 
       if (error) {
@@ -953,32 +967,7 @@ export default function ResenhaRoomScreen() {
                     </Pressable>
                   )}
 
-                  {hasAccess && replyTo && (
-                    <View
-                      style={[
-                        styles.replyBanner,
-                        {
-                          backgroundColor: colors.card,
-                          borderTopColor: colors.border,
-                        },
-                      ]}
-                    >
-                      <View style={styles.flex}>
-                        <Text style={[styles.replyLabel, { color: colors.primary }]}>
-                          Respondendo a {profiles[replyTo.sender_id]?.label ?? "Recruta"}
-                        </Text>
-                        <Text
-                          style={[styles.replyText, { color: colors.muted }]}
-                          numberOfLines={1}
-                        >
-                          {replyTo.content}
-                        </Text>
-                      </View>
-                      <Pressable onPress={() => setReplyTo(null)} hitSlop={8}>
-                        <Ionicons name="close" size={18} color={colors.muted} />
-                      </Pressable>
-                    </View>
-                  )}
+
                 </View>
               );
             }}
@@ -1655,7 +1644,7 @@ export default function ResenhaRoomScreen() {
           void loadRoom();
         }}
       />
-    </SafeAreaView>
+    </SafeAreaView >
   );
 }
 
@@ -1994,4 +1983,15 @@ const styles = StyleSheet.create({
   },
   replyLabel: { fontSize: 11, fontWeight: "800" },
   replyText: { fontSize: 12, fontWeight: "500" },
+
+  quoteBox: {
+    borderLeftWidth: 3,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    marginBottom: 2,
+    gap: 1,
+  },
+  quoteAuthor: { fontSize: 11, fontWeight: "800" },
+  quoteText: { fontSize: 12, fontWeight: "500" },
 });    

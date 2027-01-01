@@ -20,6 +20,7 @@ import {
   type AnchorRect,
   MessageArcMenu,
 } from "../../components/MessageArcMenu";
+import { SwipeableMessageRow } from "../../components/SwipeableMessageRow";
 import { supabase } from "../../lib/supabase";
 import { useThemePreference } from "../../lib/theme-preference";
 
@@ -62,6 +63,9 @@ interface DirectMessageRow {
   created_at: string;
   read_at: string | null;
   pending?: boolean;
+  reply_to_id?: string | null;
+  reply_to_sender_id?: string | null;
+  reply_to_content?: string | null;
 }
 
 function getInitials(name: string) {
@@ -111,11 +115,11 @@ export default function DmThreadScreen() {
   const listRef = useRef<FlatList<DirectMessageRow>>(null);
 
   const bubbleRefs = useRef<Record<string, View | null>>({});
-const [arcTarget, setArcTarget] = useState<{
-  message: DirectMessageRow;
-  rect: AnchorRect;
-} | null>(null);
-const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
+  const [arcTarget, setArcTarget] = useState<{
+    message: DirectMessageRow;
+    rect: AnchorRect;
+  } | null>(null);
+  const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
 
   const [userId, setUserId] = useState<string | null>(null);
   const [authVisible, setAuthVisible] = useState(false);
@@ -222,7 +226,9 @@ const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
 
       const { data, error } = await supabase
         .from("direct_messages")
-        .select("id, sender_id, recipient_id, content, created_at, read_at")
+        .select(
+          "id, sender_id, recipient_id, content, created_at, read_at, reply_to_id, reply_to_sender_id, reply_to_content",
+        )
         .or(
           `and(sender_id.eq.${uid},recipient_id.eq.${targetUserId}),and(sender_id.eq.${targetUserId},recipient_id.eq.${uid})`,
         )
@@ -362,6 +368,7 @@ const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
       return;
     }
 
+    const activeReply = replyTo;
     const tempId = `temp-dm-${Date.now()}`;
     const optimistic: DirectMessageRow = {
       id: tempId,
@@ -371,9 +378,13 @@ const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
       created_at: new Date().toISOString(),
       read_at: null,
       pending: true,
+      reply_to_id: activeReply?.id ?? null,
+      reply_to_sender_id: activeReply?.sender_id ?? null,
+      reply_to_content: activeReply?.content ?? null,
     };
 
     setDraft("");
+    setReplyTo(null);
     setErrorMsg(null);
     setSending(true);
     setMessages((prev) => [...prev, optimistic]);
@@ -385,10 +396,14 @@ const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
           sender_id: uid,
           recipient_id: targetUserId,
           content,
+          reply_to_id: activeReply?.id ?? null,
+          reply_to_sender_id: activeReply?.sender_id ?? null,
+          reply_to_content: activeReply?.content ?? null,
         })
-        .select("id, sender_id, recipient_id, content, created_at, read_at")
+        .select(
+          "id, sender_id, recipient_id, content, created_at, read_at, reply_to_id, reply_to_sender_id, reply_to_content",
+        )
         .single();
-
       if (error) {
         setMessages((prev) => prev.filter((m) => m.id !== tempId));
         setDraft(content);
@@ -509,77 +524,131 @@ const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
             renderItem={({ item }) => {
               const isMine = item.sender_id === userId;
               return (
-                <Pressable
-                  onLongPress={() => {
-                    bubbleRefs.current[item.id]?.measureInWindow(
-                      (x, y, width, height) => {
-                        setArcTarget({
-                          message: item,
-                          rect: { x, y, width, height },
-                        });
-                      },
-                    );
-                  }}
-                  delayLongPress={220}
+                <View
                   style={isMine ? styles.bubbleRowMine : styles.bubbleRowOther}
                 >
-                  <View
-                    ref={(el) => {
-                      bubbleRefs.current[item.id] = el;
-                    }}
-                    collapsable={false}
-                    style={[
-                      styles.bubble,
-                      isMine
-                        ? [styles.bubbleMine, { backgroundColor: colors.primary }]
-                        : [
-                            styles.bubbleOther,
-                            {
-                              backgroundColor: colors.incomingBg,
-                              borderColor: colors.border,
-                            },
-                          ],
-                      item.pending && { opacity: 0.7 },
-                    ]}
+                  <SwipeableMessageRow
+                    isMine={isMine}
+                    accentColor={colors.primary}
+                    onReply={() => setReplyTo(item)}
                   >
-                    <Text
-                      style={[
-                        styles.messageText,
-                        { color: isMine ? colors.primaryText : colors.text },
-                      ]}
-                    >
-                      {item.content}
-                    </Text>
-
-                    <View style={styles.metaRow}>
-                      <Text
-                        style={[
-                          styles.timeText,
-                          {
-                            color: isMine
-                              ? `${colors.primaryText}CC`
-                              : colors.muted,
+                    <Pressable
+                      onLongPress={() => {
+                        bubbleRefs.current[item.id]?.measureInWindow(
+                          (x, y, width, height) => {
+                            setArcTarget({
+                              message: item,
+                              rect: { x, y, width, height },
+                            });
                           },
+                        );
+                      }}
+                      delayLongPress={220}
+                    >
+                      <View
+                        ref={(el) => {
+                          bubbleRefs.current[item.id] = el;
+                        }}
+                        collapsable={false}
+                        style={[
+                          styles.bubble,
+                          isMine
+                            ? [styles.bubbleMine, { backgroundColor: colors.primary }]
+                            : [
+                              styles.bubbleOther,
+                              {
+                                backgroundColor: colors.incomingBg,
+                                borderColor: colors.border,
+                              },
+                            ],
+                          item.pending && { opacity: 0.7 },
                         ]}
                       >
-                        {item.pending
-                          ? "Enviando..."
-                          : formatTime(item.created_at)}
-                      </Text>
-                      {isMine && !item.pending && (
-                        <Ionicons
-                          name={item.read_at ? "checkmark-done" : "checkmark"}
-                          size={13}
-                          color={
-                            item.read_at
-                              ? colors.primaryText
-                              : `${colors.primaryText}99`
-                          }
-                        />
-                      )}
-                    </View>
-                  </View>
-                </Pressable>
+                        {item.reply_to_content && (
+                          <View
+                            style={[
+                              styles.quoteBox,
+                              {
+                                backgroundColor: isMine
+                                  ? "rgba(255,255,255,0.16)"
+                                  : "rgba(29,99,237,0.08)",
+                                borderLeftColor: isMine
+                                  ? colors.primaryText
+                                  : colors.primary,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.quoteAuthor,
+                                {
+                                  color: isMine
+                                    ? colors.primaryText
+                                    : colors.primary,
+                                },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {item.reply_to_sender_id === userId
+                                ? "Você"
+                                : peer.label}
+                            </Text>
+                            <Text
+                              style={[
+                                styles.quoteText,
+                                {
+                                  color: isMine
+                                    ? `${colors.primaryText}D9`
+                                    : colors.muted,
+                                },
+                              ]}
+                              numberOfLines={1}
+                            >
+                              {item.reply_to_content}
+                            </Text>
+                          </View>
+                        )}
+
+                        <Text
+                          style={[
+                            styles.messageText,
+                            { color: isMine ? colors.primaryText : colors.text },
+                          ]}
+                        >
+                          {item.content}
+                        </Text>
+
+                        <View style={styles.metaRow}>
+                          <Text
+                            style={[
+                              styles.timeText,
+                              {
+                                color: isMine
+                                  ? `${colors.primaryText}CC`
+                                  : colors.muted,
+                              },
+                            ]}
+                          >
+                            {item.pending
+                              ? "Enviando..."
+                              : formatTime(item.created_at)}
+                          </Text>
+                          {isMine && !item.pending && (
+                            <Ionicons
+                              name={item.read_at ? "checkmark-done" : "checkmark"}
+                              size={13}
+                              color={
+                                item.read_at
+                                  ? colors.primaryText
+                                  : `${colors.primaryText}99`
+                              }
+                            />
+                          )}
+                        </View>
+                      </View>
+                    </Pressable>
+                  </SwipeableMessageRow>
+                </View>
               );
             }}
           />
@@ -589,6 +658,34 @@ const [replyTo, setReplyTo] = useState<DirectMessageRow | null>(null);
           <Text style={styles.errorBanner} numberOfLines={2}>
             {errorMsg}
           </Text>
+        )}
+
+        {Boolean(userId) && replyTo && (
+          <View
+            style={[
+              styles.replyBanner,
+              {
+                backgroundColor: colors.card,
+                borderTopColor: colors.border,
+              },
+            ]}
+          >
+            <View style={styles.flex}>
+              <Text style={[styles.replyLabel, { color: colors.primary }]}>
+                Respondendo a{" "}
+                {replyTo.sender_id === userId ? "Você" : peer.label}
+              </Text>
+              <Text
+                style={[styles.replyText, { color: colors.muted }]}
+                numberOfLines={1}
+              >
+                {replyTo.content}
+              </Text>
+            </View>
+            <Pressable onPress={() => setReplyTo(null)} hitSlop={8}>
+              <Ionicons name="close" size={18} color={colors.muted} />
+            </Pressable>
+          </View>
         )}
 
         {/* Composer */}
@@ -748,4 +845,28 @@ const styles = StyleSheet.create({
   sendBtn: { width: 42, height: 42, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   loginBtn: { borderRadius: 12, paddingHorizontal: 20, paddingVertical: 10 },
   loginBtnText: { fontSize: 14, fontWeight: "800" },
+
+  replyBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  replyLabel: { fontSize: 11, fontWeight: "800" },
+  replyText: { fontSize: 12, fontWeight: "500" },
+  quoteBox: {
+    borderLeftWidth: 3,
+    borderRadius: 8,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    marginBottom: 2,
+    gap: 1,
+  },
+  quoteAuthor: { fontSize: 11, fontWeight: "800" },
+  quoteText: { fontSize: 12, fontWeight: "500" },
+
+  bubbleRowMine: { alignSelf: "flex-end", alignItems: "flex-end" },
+  bubbleRowOther: { alignSelf: "flex-start", alignItems: "flex-start" },
 });
