@@ -16,6 +16,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { AuthModal } from "../../components/AuthModal";
 import { supabase } from "../../lib/supabase";
+import { useThemePreference } from "../../lib/theme-preference";
 
 const palette = {
   light: {

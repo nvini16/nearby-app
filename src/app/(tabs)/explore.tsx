@@ -19,6 +19,14 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { AuthModal } from "../../components/AuthModal";
 import { supabase } from "../../lib/supabase";
 import { useThemePreference } from "../../lib/theme-preference";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { DARK_MAP_STYLE, LIGHT_MAP_STYLE } from "../../constants/map-styles";
+
+type PinPromptKey = "move_tip" | "delete_confirm";
+
+function getPromptStorageKey(key: PinPromptKey, uid: string | null) {
+  return `projetox:hide_pin_prompt:${key}:${uid ?? "anon"}`;
+}
 
 const palette = {
   light: {
@@ -52,7 +60,7 @@ const PG_REGION: Region = {
   longitudeDelta: 0.11,
 };
 
-type FilterKey = "all" | "orla" | "bairros" | "agora";
+type FilterKey = "all" | "mine" | "orla" | "bairros" | "agora";
 
 interface PlaceRow {
   id: string;
@@ -62,6 +70,7 @@ interface PlaceRow {
   latitude?: number | null;
   longitude?: number | null;
   created_by?: string | null;
+  is_featured?: boolean | null;
 }
 
 interface EventRow {
@@ -148,6 +157,7 @@ export default function ExploreScreen() {
   const insets = useSafeAreaInsets();
   const { resolvedTheme } = useThemePreference();
   const colors = palette[resolvedTheme];
+  const [moveTipVisible, setMoveTipVisible] = useState(false);
 
   const [places, setPlaces] = useState<PlaceRow[]>([]);
   const [events, setEvents] = useState<EventRow[]>([]);
@@ -156,8 +166,14 @@ export default function ExploreScreen() {
   const [filter, setFilter] = useState<FilterKey>("all");
   const [selectedPlace, setSelectedPlace] = useState<PlaceRow | null>(null);
 
+  const [deleteModalVisible, setDeleteModalVisible] = useState(false);
+  const [placeToDelete, setPlaceToDelete] = useState<PlaceRow | null>(null);
+  const [deletingPin, setDeletingPin] = useState(false);
+
   // Criação ou reposicionamento via long-press
-  const [editingPlaceId, setEditingPlaceId] = useState<string | null>(null);
+  const [editingPositionPlaceId, setEditingPositionPlaceId] = useState<
+    string | null
+  >(null);
   const [draftCoord, setDraftCoord] = useState<{
     latitude: number;
     longitude: number;
@@ -172,10 +188,31 @@ export default function ExploreScreen() {
   const [savingPin, setSavingPin] = useState(false);
   const [pinError, setPinError] = useState<string | null>(null);
 
+  // Modal de edição de pin existente
+  const [editModalVisible, setEditModalVisible] = useState(false);
+  const [editingPlace, setEditingPlace] = useState<PlaceRow | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editLocation, setEditLocation] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [hiddenPrompts, setHiddenPrompts] = useState<
+  Record<PinPromptKey, boolean>
+>({
+  move_tip: false,
+  delete_confirm: false,
+});
+const [dontAskAgain, setDontAskAgain] = useState(false);
+
   // Auth
   const [userId, setUserId] = useState<string | null>(null);
   const [authVisible, setAuthVisible] = useState(false);
-  const [pendingOpenPinModal, setPendingOpenPinModal] = useState(false);
+  const [authContextLabel, setAuthContextLabel] = useState(
+    "Adicionar pin no mapa do Projeto X",
+  );
+  const [pendingAction, setPendingAction] = useState<"pin" | "mine" | null>(
+    null,
+  );
 
   const mapRef = useRef<MapView>(null);
 
@@ -196,7 +233,7 @@ export default function ExploreScreen() {
     const withOwnerAndCoords = await supabase
       .from("places")
       .select(
-        "id, name, description, location, latitude, longitude, created_by",
+        "id, name, description, location, latitude, longitude, created_by, is_featured",
       );
 
     if (!withOwnerAndCoords.error) {
@@ -251,6 +288,10 @@ export default function ExploreScreen() {
     } => {
       if (!hasValidCoords(place)) return false;
 
+      if (filter === "mine") {
+        if (!userId || place.created_by !== userId) return false;
+      }
+
       const matchesQuery =
         !q ||
         place.name.toLowerCase().includes(q) ||
@@ -263,11 +304,31 @@ export default function ExploreScreen() {
       if (filter === "agora") return (countsByPlace[place.id] ?? 0) > 0;
       return true;
     });
-  }, [countsByPlace, filter, places, query]);
+  }, [countsByPlace, filter, places, query, userId]);
+
+  async function handleSelectFilter(key: FilterKey) {
+    if (key === "mine") {
+      let currentUid = userId;
+      if (!currentUid) {
+        const { data } = await supabase.auth.getSession();
+        currentUid = data.session?.user?.id ?? null;
+        setUserId(currentUid);
+      }
+
+      if (!currentUid) {
+        setPendingAction("mine");
+        setAuthContextLabel("Ver seus pins no mapa do Projeto X");
+        setAuthVisible(true);
+        return;
+      }
+    }
+
+    setFilter(key);
+  }
 
   function handleLongPress(event: LongPressEvent) {
     const { latitude, longitude } = event.nativeEvent.coordinate;
-    if (!editingPlaceId) {
+    if (!editingPositionPlaceId) {
       setSelectedPlace(null);
     }
     setDraftCoord({ latitude, longitude });
@@ -275,39 +336,45 @@ export default function ExploreScreen() {
   }
 
   function startAdjustPosition(place: PlaceRow) {
-    if (!userId || place.created_by !== userId) return;
-    setEditingPlaceId(place.id);
-    if (hasValidCoords(place)) {
-      setDraftCoord({ latitude: place.latitude, longitude: place.longitude });
-    }
-    Alert.alert(
-      "Ajustar posição",
-      "Segure o dedo no novo ponto exato do mapa e toque em Salvar posição.",
-    );
+  if (!userId || place.created_by !== userId) return;
+  setEditingPositionPlaceId(place.id);
+  if (hasValidCoords(place)) {
+    setDraftCoord({ latitude: place.latitude, longitude: place.longitude });
   }
+  setMoveTipVisible(true);
+}
 
   async function handleSaveAdjustedPosition() {
-    if (!editingPlaceId || !draftCoord || !userId) return;
+    if (!editingPositionPlaceId || !draftCoord || !userId) return;
 
     setSavingPosition(true);
     try {
-      const { error } = await supabase
+      const { data, error } = await supabase
         .from("places")
         .update({
           latitude: draftCoord.latitude,
           longitude: draftCoord.longitude,
         })
-        .eq("id", editingPlaceId)
-        .eq("created_by", userId);
+        .eq("id", editingPositionPlaceId)
+        .eq("created_by", userId)
+        .select("id");
 
       if (error) {
         Alert.alert("Erro ao atualizar", error.message);
         return;
       }
 
+      if (!data || data.length === 0) {
+        Alert.alert(
+          "Não atualizado",
+          "Nenhuma linha foi alterada no banco. Verifique suas permissões (RLS) para este pin.",
+        );
+        return;
+      }
+
       setPlaces((prev) =>
         prev.map((p) =>
-          p.id === editingPlaceId
+          p.id === editingPositionPlaceId
             ? {
                 ...p,
                 latitude: draftCoord.latitude,
@@ -317,7 +384,7 @@ export default function ExploreScreen() {
         ),
       );
       setSelectedPlace((prev) =>
-        prev && prev.id === editingPlaceId
+        prev && prev.id === editingPositionPlaceId
           ? {
               ...prev,
               latitude: draftCoord.latitude,
@@ -325,47 +392,135 @@ export default function ExploreScreen() {
             }
           : prev,
       );
-      setEditingPlaceId(null);
+      setEditingPositionPlaceId(null);
       setDraftCoord(null);
     } finally {
       setSavingPosition(false);
     }
   }
 
-  function handleDeletePin(place: PlaceRow) {
+  function openEditModal(place: PlaceRow) {
     if (!userId || place.created_by !== userId) return;
-
-    Alert.alert(
-      "Excluir pin",
-      `Remover "${place.name}" do mapa? Divulgações antigas não serão apagadas.`,
-      [
-        { text: "Cancelar", style: "cancel" },
-        {
-          text: "Excluir",
-          style: "destructive",
-          onPress: () => {
-            void (async () => {
-              const { error } = await supabase
-                .from("places")
-                .delete()
-                .eq("id", place.id)
-                .eq("created_by", userId);
-
-              if (error) {
-                Alert.alert("Erro ao excluir", error.message);
-                return;
-              }
-
-              setPlaces((prev) => prev.filter((p) => p.id !== place.id));
-              setSelectedPlace((prev) => (prev?.id === place.id ? null : prev));
-              setEditingPlaceId((prev) => (prev === place.id ? null : prev));
-              setDraftCoord(null);
-            })();
-          },
-        },
-      ],
-    );
+    setEditingPlace(place);
+    setEditName(place.name);
+    setEditLocation(place.location ?? "Praia Grande, SP");
+    setEditDescription(place.description ?? "");
+    setEditError(null);
+    setEditModalVisible(true);
   }
+
+  async function handleSaveEditPin() {
+    if (!editingPlace || !userId) return;
+
+    const cleanName = editName.trim();
+    if (!cleanName) {
+      setEditError("O nome do local não pode ficar vazio.");
+      return;
+    }
+
+    setSavingEdit(true);
+    setEditError(null);
+
+    try {
+      const nextLocation = editLocation.trim() || "Praia Grande, SP";
+      const nextDescription =
+        editDescription.trim() || "Ponto adicionado pela comunidade";
+
+      const { data, error } = await supabase
+        .from("places")
+        .update({
+          name: cleanName,
+          location: nextLocation,
+          description: nextDescription,
+        })
+        .eq("id", editingPlace.id)
+        .eq("created_by", userId)
+        .select("id, name, location, description");
+
+      if (error) {
+        setEditError(error.message);
+        return;
+      }
+
+      if (!data || data.length === 0) {
+        setEditError(
+          "Nenhuma linha foi atualizada no banco. Verifique a política RLS de UPDATE.",
+        );
+        return;
+      }
+
+      setPlaces((prev) =>
+        prev.map((p) =>
+          p.id === editingPlace.id
+            ? {
+                ...p,
+                name: cleanName,
+                location: nextLocation,
+                description: nextDescription,
+              }
+            : p,
+        ),
+      );
+      setSelectedPlace((prev) =>
+        prev && prev.id === editingPlace.id
+          ? {
+              ...prev,
+              name: cleanName,
+              location: nextLocation,
+              description: nextDescription,
+            }
+          : prev,
+      );
+      setEditModalVisible(false);
+      setEditingPlace(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  function handleDeletePin(place: PlaceRow) {
+  if (!userId || place.created_by !== userId) return;
+  setPlaceToDelete(place);
+  setDeleteModalVisible(true);
+}
+
+async function handleConfirmDeletePin() {
+  if (!placeToDelete || !userId) return;
+
+  const target = placeToDelete;
+  setDeletingPin(true);
+
+  try {
+    const { data, error } = await supabase
+      .from("places")
+      .delete()
+      .eq("id", target.id)
+      .eq("created_by", userId)
+      .select("id");
+
+    if (error) {
+      Alert.alert("Erro ao excluir", error.message);
+      return;
+    }
+
+    if (!data || data.length === 0) {
+      Alert.alert(
+        "Não excluído",
+        "Nenhuma linha foi removida no banco. Verifique a política RLS de DELETE.",
+      );
+      return;
+    }
+
+    setPlaces((prev) => prev.filter((p) => p.id !== target.id));
+    setSelectedPlace((prev) => (prev?.id === target.id ? null : prev));
+    setEditingPositionPlaceId((prev) => (prev === target.id ? null : prev));
+    setDraftCoord(null);
+    setDeleteModalVisible(false);
+    setPlaceToDelete(null);
+  } finally {
+    setDeletingPin(false);
+  }
+}
 
   async function handleOpenPinModal() {
     if (!draftCoord) return;
@@ -378,7 +533,8 @@ export default function ExploreScreen() {
     }
 
     if (!currentUid) {
-      setPendingOpenPinModal(true);
+      setPendingAction("pin");
+      setAuthContextLabel("Adicionar pin no mapa do Projeto X");
       setAuthVisible(true);
       return;
     }
@@ -404,7 +560,8 @@ export default function ExploreScreen() {
 
     if (!currentUid) {
       setPinModalVisible(false);
-      setPendingOpenPinModal(true);
+      setPendingAction("pin");
+      setAuthContextLabel("Adicionar pin no mapa do Projeto X");
       setAuthVisible(true);
       return;
     }
@@ -417,17 +574,18 @@ export default function ExploreScreen() {
         name: cleanName,
         location: pinLocation.trim() || "Praia Grande, SP",
         description: pinDescription.trim() || "Ponto adicionado pela comunidade",
-        image_url: "", // ou a URL pública de um placeholder no bucket
+        image_url: "",
         latitude: draftCoord.latitude,
         longitude: draftCoord.longitude,
         created_by: currentUid,
+        is_featured: false,
       };
 
       const { data, error } = await supabase
         .from("places")
         .insert(payload)
         .select(
-          "id, name, description, location, latitude, longitude, created_by",
+          "id, name, description, location, latitude, longitude, created_by, is_featured",
         )
         .single();
 
@@ -440,7 +598,7 @@ export default function ExploreScreen() {
       setPlaces((prev) => [created, ...prev]);
       setSelectedPlace(created);
       setDraftCoord(null);
-      setEditingPlaceId(null);
+      setEditingPositionPlaceId(null);
       setPinModalVisible(false);
       setPinName("");
       setPinDescription("");
@@ -448,6 +606,18 @@ export default function ExploreScreen() {
       setSavingPin(false);
     }
   }
+
+  async function loadHiddenPrompts(uid: string | null) {
+  const [moveRaw, deleteRaw] = await Promise.all([
+    AsyncStorage.getItem(getPromptStorageKey("move_tip", uid)),
+    AsyncStorage.getItem(getPromptStorageKey("delete_confirm", uid)),
+  ]);
+
+  setHiddenPrompts({
+    move_tip: moveRaw === "1",
+    delete_confirm: deleteRaw === "1",
+  });
+}
 
   const bottomOffset = Math.max(insets.bottom, 12) + 84;
   const canManageSelected = Boolean(
@@ -457,13 +627,14 @@ export default function ExploreScreen() {
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
       <MapView
-        ref={mapRef}
-        style={StyleSheet.absoluteFill}
-        initialRegion={PG_REGION}
-        showsUserLocation
-        toolbarEnabled={false}
-        onLongPress={handleLongPress}
-      >
+  ref={mapRef}
+  style={StyleSheet.absoluteFill}
+  initialRegion={PG_REGION}
+  customMapStyle={resolvedTheme === "dark" ? DARK_MAP_STYLE : LIGHT_MAP_STYLE}
+  showsUserLocation
+  toolbarEnabled={false}
+  onLongPress={handleLongPress}
+>
         {filteredPlaces.map((place) => {
           const count = countsByPlace[place.id] ?? 0;
           const isSelected = selectedPlace?.id === place.id;
@@ -477,7 +648,7 @@ export default function ExploreScreen() {
               colors={colors}
               themeKey={resolvedTheme}
               onPress={() => {
-                setEditingPlaceId(null);
+                setEditingPositionPlaceId(null);
                 setDraftCoord(null);
                 setSelectedPlace(place);
                 mapRef.current?.animateToRegion(
@@ -508,7 +679,7 @@ export default function ExploreScreen() {
               ]}
             >
               <Ionicons
-                name={editingPlaceId ? "location" : "add"}
+                name={editingPositionPlaceId ? "location" : "add"}
                 size={18}
                 color={colors.primaryText}
               />
@@ -547,6 +718,7 @@ export default function ExploreScreen() {
           {(
             [
               ["all", "Tudo"],
+              ["mine", "Meus pins"],
               ["orla", "Orla"],
               ["bairros", "Bairros"],
               ["agora", "Agora"],
@@ -556,7 +728,7 @@ export default function ExploreScreen() {
             return (
               <Pressable
                 key={key}
-                onPress={() => setFilter(key)}
+                onPress={() => void handleSelectFilter(key)}
                 style={[
                   styles.chip,
                   {
@@ -585,12 +757,12 @@ export default function ExploreScreen() {
         </View>
       )}
 
-      {/* Botão flutuante para salvar posição editada ou criar novo pin */}
-      {draftCoord && editingPlaceId && (
+      {/* Botão flutuante para salvar posição editada */}
+      {draftCoord && editingPositionPlaceId && (
         <View style={[styles.draftFabWrap, { bottom: bottomOffset }]}>
           <Pressable
             onPress={() => {
-              setEditingPlaceId(null);
+              setEditingPositionPlaceId(null);
               setDraftCoord(null);
             }}
             style={[
@@ -630,7 +802,8 @@ export default function ExploreScreen() {
         </View>
       )}
 
-      {draftCoord && !editingPlaceId && !selectedPlace && (
+      {/* Botão flutuante para criar novo pin */}
+      {draftCoord && !editingPositionPlaceId && !selectedPlace && (
         <View style={[styles.draftFabWrap, { bottom: bottomOffset }]}>
           <Pressable
             onPress={() => setDraftCoord(null)}
@@ -658,7 +831,7 @@ export default function ExploreScreen() {
         </View>
       )}
 
-      {selectedPlace && !editingPlaceId && (
+      {selectedPlace && !editingPositionPlaceId && (
         <View
           style={[
             styles.sheet,
@@ -683,10 +856,18 @@ export default function ExploreScreen() {
             {canManageSelected && (
               <View style={styles.manageRow}>
                 <Pressable
+                  onPress={() => openEditModal(selectedPlace)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Editar dados do pin"
+                >
+                  <Ionicons name="pencil" size={19} color={colors.primary} />
+                </Pressable>
+                <Pressable
                   onPress={() => startAdjustPosition(selectedPlace)}
                   hitSlop={8}
                   accessibilityRole="button"
-                  accessibilityLabel="Ajustar posição do pin"
+                  accessibilityLabel="Ajustar posição"
                 >
                   <Ionicons name="move" size={20} color={colors.primary} />
                 </Pressable>
@@ -833,21 +1014,264 @@ export default function ExploreScreen() {
         </KeyboardAvoidingView>
       </Modal>
 
+      {/* Modal de edição do pin */}
+      <Modal
+        visible={editModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditModalVisible(false)}
+      >
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
+          style={styles.modalBackdrop}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: colors.card, borderColor: colors.border },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: colors.text }]}>
+              Editar pin
+            </Text>
+
+            <TextInput
+              value={editName}
+              onChangeText={setEditName}
+              placeholder="Nome do local"
+              placeholderTextColor={colors.muted}
+              style={[
+                styles.modalInput,
+                {
+                  backgroundColor: colors.bg,
+                  borderColor: colors.border,
+                  color: colors.text,
+                },
+              ]}
+            />
+
+            <TextInput
+              value={editLocation}
+              onChangeText={setEditLocation}
+              placeholder="Bairro / referência"
+              placeholderTextColor={colors.muted}
+              style={[
+                styles.modalInput,
+                {
+                  backgroundColor: colors.bg,
+                  borderColor: colors.border,
+                  color: colors.text,
+                },
+              ]}
+            />
+
+            <TextInput
+              value={editDescription}
+              onChangeText={setEditDescription}
+              placeholder="Descrição curta"
+              placeholderTextColor={colors.muted}
+              multiline
+              style={[
+                styles.modalInput,
+                styles.modalTextarea,
+                {
+                  backgroundColor: colors.bg,
+                  borderColor: colors.border,
+                  color: colors.text,
+                },
+              ]}
+            />
+
+            {editError && <Text style={styles.errorText}>{editError}</Text>}
+
+            <View style={styles.modalActions}>
+              <Pressable
+                onPress={() => {
+                  setEditModalVisible(false);
+                  setEditingPlace(null);
+                }}
+                disabled={savingEdit}
+                style={styles.modalCancel}
+              >
+                <Text style={[styles.modalCancelText, { color: colors.muted }]}>
+                  Cancelar
+                </Text>
+              </Pressable>
+
+              <Pressable
+                onPress={() => void handleSaveEditPin()}
+                disabled={savingEdit}
+                style={[styles.modalSave, { backgroundColor: colors.primary }]}
+              >
+                {savingEdit ? (
+                  <ActivityIndicator size="small" color={colors.primaryText} />
+                ) : (
+                  <Text
+                    style={[styles.modalSaveText, { color: colors.primaryText }]}
+                  >
+                    Salvar alterações
+                  </Text>
+                )}
+              </Pressable>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
+
+      <Modal
+  visible={moveTipVisible}
+  transparent
+  animationType="fade"
+  onRequestClose={() => setMoveTipVisible(false)}
+>
+  <View style={styles.modalBackdrop}>
+    <View
+      style={[
+        styles.modalCard,
+        { backgroundColor: colors.card, borderColor: colors.border },
+      ]}
+    >
+      <View style={styles.tipHeader}>
+        <View
+          style={[
+            styles.tipIconBadge,
+            { backgroundColor: `${colors.primary}22` },
+          ]}
+        >
+          <Ionicons name="move" size={20} color={colors.primary} />
+        </View>
+        <Text style={[styles.modalTitle, { color: colors.text }]}>
+          Ajustar posição
+        </Text>
+      </View>
+
+      <Text style={[styles.tipBody, { color: colors.muted }]}>
+        Segure o dedo em outro ponto do mapa e toque em{" "}
+        <Text style={{ color: colors.text, fontWeight: "800" }}>
+          Salvar posição
+        </Text>
+        .
+      </Text>
+
+      <View style={styles.modalActions}>
+        <Pressable
+          onPress={() => setMoveTipVisible(false)}
+          style={[styles.modalSave, { backgroundColor: colors.primary }]}
+        >
+          <Text style={[styles.modalSaveText, { color: colors.primaryText }]}>
+            Entendi
+          </Text>
+        </Pressable>
+      </View>
+      <Pressable
+  onPress={() => setDontAskAgain((prev) => !prev)}
+  style={styles.dontAskRow}
+  accessibilityRole="checkbox"
+  accessibilityState={{ checked: dontAskAgain }}
+>
+  <Ionicons
+    name={dontAskAgain ? "checkbox" : "square-outline"}
+    size={20}
+    color={dontAskAgain ? colors.primary : colors.muted}
+  />
+  <Text style={[styles.dontAskText, { color: colors.muted }]}>
+    Não perguntar novamente
+  </Text>
+</Pressable>
+    </View>
+  </View>
+</Modal>
+
+<Modal
+  visible={deleteModalVisible}
+  transparent
+  animationType="fade"
+  onRequestClose={() => {
+    if (!deletingPin) {
+      setDeleteModalVisible(false);
+      setPlaceToDelete(null);
+    }
+  }}
+>
+  <View style={styles.modalBackdrop}>
+    <View
+      style={[
+        styles.modalCard,
+        { backgroundColor: colors.card, borderColor: colors.border },
+      ]}
+    >
+      <View style={styles.tipHeader}>
+        <View
+          style={[
+            styles.tipIconBadge,
+            { backgroundColor: "rgba(239, 68, 68, 0)" },
+          ]}
+        >
+          <Ionicons name="trash" size={20} color="#EF4444" />
+        </View>
+        <Text style={[styles.modalTitle, { color: colors.text }]}>
+          Excluir pin
+        </Text>
+      </View>
+
+      <Text style={[styles.tipBody, { color: colors.muted }]}>
+        Remover{" "}
+        <Text style={{ color: colors.text, fontWeight: "800" }}>
+          "{placeToDelete?.name ?? ""}"
+        </Text>{" "}
+        do mapa? Divulgações antigas não serão apagadas.
+      </Text>
+
+      <View style={styles.modalActions}>
+        <Pressable
+          onPress={() => {
+            setDeleteModalVisible(false);
+            setPlaceToDelete(null);
+          }}
+          disabled={deletingPin}
+          style={styles.modalCancel}
+        >
+          <Text style={[styles.modalCancelText, { color: colors.muted }]}>
+            Cancelar
+          </Text>
+        </Pressable>
+
+        <Pressable
+          onPress={() => void handleConfirmDeletePin()}
+          disabled={deletingPin}
+          style={[styles.modalSave, { backgroundColor: "#EF4444" }]}
+        >
+          {deletingPin ? (
+            <ActivityIndicator size="small" color="#FFFFFF" />
+          ) : (
+            <Text style={[styles.modalSaveText, { color: "#FFFFFF" }]}>
+              Excluir
+            </Text>
+          )}
+        </Pressable>
+      </View>
+    </View>
+  </View>
+</Modal>
+
       <AuthModal
         visible={authVisible}
-        contextLabel="Adicionar pin no mapa do Projeto X"
+        contextLabel={authContextLabel}
         colors={colors}
         onClose={() => {
           setAuthVisible(false);
-          setPendingOpenPinModal(false);
+          setPendingAction(null);
         }}
         onAuthenticated={() => {
+          const action = pendingAction;
           setAuthVisible(false);
+          setPendingAction(null);
           void loadData();
-          if (pendingOpenPinModal && draftCoord) {
-            setPendingOpenPinModal(false);
+          if (action === "pin" && draftCoord) {
             setPinError(null);
             setPinModalVisible(true);
+          } else if (action === "mine") {
+            setFilter("mine");
           }
         }}
       />
@@ -1033,4 +1457,21 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "900",
   },
+  tipHeader: {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 10,
+},
+tipIconBadge: {
+  width: 36,
+  height: 36,
+  borderRadius: 12,
+  alignItems: "center",
+  justifyContent: "center",
+},
+tipBody: {
+  fontSize: 14,
+  lineHeight: 20,
+  fontWeight: "500",
+},
 });

@@ -4,14 +4,14 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Animated,
+  ActivityIndicator,
   Image,
   Pressable,
   RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
-  useWindowDimensions,
+  TextInput,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -41,16 +41,6 @@ const palette = {
     primaryText: "#05080F",
   },
 };
-
-const PHRASES = [
-  "Eventos, festas e resenhas em Praia Grande",
-  "O rolê da baixada começa aqui",
-  "Onde a noite de PG ganha vida",
-  "Encontre a próxima festa sem perder tempo",
-  "Das resenhas de bairro aos maiores eventos",
-  "Seu radar de rolês, pistas e encontros",
-  "Chama a tropa e cola no que tá rolando",
-];
 
 const PG_PLACES: PlaceItem[] = [
   {
@@ -137,18 +127,8 @@ export default function HomeScreen() {
   const router = useRouter();
   const mode = useThemePreference().resolvedTheme === "dark" ? "dark" : "light";
   const colors = palette[mode];
-  const { height: screenHeight } = useWindowDimensions();
 
   const scrollRef = useRef<ScrollView>(null);
-  const [phraseIndex, setPhraseIndex] = useState(0);
-
-  // Animação de troca das frases
-  const phraseOpacity = useRef(new Animated.Value(1)).current;
-  const phraseTranslateY = useRef(new Animated.Value(0)).current;
-
-  // Animação de pulso da seta
-  const arrowTranslateY = useRef(new Animated.Value(0)).current;
-  const arrowOpacity = useRef(new Animated.Value(0.65)).current;
 
   const [selectedPlace, setSelectedPlace] = useState<PlaceItem | null>(null);
 
@@ -250,6 +230,88 @@ export default function HomeScreen() {
     setRecruitedIds(recruitedMap);
   }, []);
 
+  const [searchOpen, setSearchOpen] = useState(false);
+const [searchQuery, setSearchQuery] = useState("");
+const [searchLoading, setSearchLoading] = useState(false);
+const [placeResults, setPlaceResults] = useState<PlaceItem[]>([]);
+const [profileResults, setProfileResults] = useState<ProfileSummary[]>([]);
+
+const searchInputRef = useRef<TextInput>(null);
+
+useEffect(() => {
+  if (!searchOpen) return;
+  const focusTimer = setTimeout(() => searchInputRef.current?.focus(), 120);
+  return () => clearTimeout(focusTimer);
+}, [searchOpen]);
+
+useEffect(() => {
+  if (!searchOpen) return;
+  const raw = searchQuery.trim();
+  if (!raw) {
+    setPlaceResults([]);
+    setProfileResults([]);
+    setSearchLoading(false);
+    return;
+  }
+
+  const isHandleOnly = raw.startsWith("@");
+  const cleanTerm = isHandleOnly ? raw.slice(1).trim() : raw;
+  if (!cleanTerm) {
+    setPlaceResults([]);
+    setProfileResults([]);
+    setSearchLoading(false);
+    return;
+  }
+
+  const timer = setTimeout(() => {
+    void (async () => {
+      setSearchLoading(true);
+      try {
+        const [placesRes, profilesRes] = await Promise.all([
+          !isHandleOnly
+            ? supabase
+                .from("places")
+                .select("id, name, description, location, image_url")
+                .or(
+                  `name.ilike.%${cleanTerm}%,location.ilike.%${cleanTerm}%`,
+                )
+                .limit(6)
+            : Promise.resolve({ data: [] }),
+          supabase
+            .from("profiles")
+            .select("id, display_name, username, avatar_url")
+            .or(
+              `username.ilike.%${cleanTerm}%,display_name.ilike.%${cleanTerm}%`,
+            )
+            .limit(6),
+        ]);
+
+        const matchedPlaces: PlaceItem[] = (placesRes.data ?? []).map((row) => ({
+          id: row.id,
+          name: row.name,
+          description: row.description,
+          location: row.location,
+          image: row.image_url,
+        }));
+
+        setPlaceResults(matchedPlaces);
+        setProfileResults((profilesRes.data ?? []) as ProfileSummary[]);
+      } finally {
+        setSearchLoading(false);
+      }
+    })();
+  }, 260);
+
+  return () => clearTimeout(timer);
+}, [searchOpen, searchQuery]);
+
+function closeSearch() {
+  setSearchOpen(false);
+  setSearchQuery("");
+  setPlaceResults([]);
+  setProfileResults([]);
+}
+
   useEffect(() => {
     async function loadPlaces() {
       const { data, error } = await supabase
@@ -259,7 +321,7 @@ export default function HomeScreen() {
         .order("created_at", { ascending: true });
 
       if (error || !data || data.length === 0) {
-        return; // mantém o fallback PG_PLACES
+        return;
       }
 
       setPlaces(
@@ -282,82 +344,6 @@ export default function HomeScreen() {
       void loadFeed();
     }, [loadFeed]),
   );
-
-  useEffect(() => {
-    const pulse = Animated.loop(
-      Animated.sequence([
-        Animated.parallel([
-          Animated.timing(arrowTranslateY, {
-            toValue: 6,
-            duration: 750,
-            useNativeDriver: true,
-          }),
-          Animated.timing(arrowOpacity, {
-            toValue: 1,
-            duration: 750,
-            useNativeDriver: true,
-          }),
-        ]),
-        Animated.parallel([
-          Animated.timing(arrowTranslateY, {
-            toValue: 0,
-            duration: 750,
-            useNativeDriver: true,
-          }),
-          Animated.timing(arrowOpacity, {
-            toValue: 0.65,
-            duration: 750,
-            useNativeDriver: true,
-          }),
-        ]),
-      ]),
-    );
-
-    pulse.start();
-    return () => pulse.stop();
-  }, [arrowOpacity, arrowTranslateY]);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      Animated.parallel([
-        Animated.timing(phraseOpacity, {
-          toValue: 0,
-          duration: 300,
-          useNativeDriver: true,
-        }),
-        Animated.timing(phraseTranslateY, {
-          toValue: -6,
-          duration: 300,
-          useNativeDriver: true,
-        }),
-      ]).start(() => {
-        setPhraseIndex((prev) => (prev + 1) % PHRASES.length);
-        phraseTranslateY.setValue(6);
-
-        Animated.parallel([
-          Animated.timing(phraseOpacity, {
-            toValue: 1,
-            duration: 350,
-            useNativeDriver: true,
-          }),
-          Animated.timing(phraseTranslateY, {
-            toValue: 0,
-            duration: 350,
-            useNativeDriver: true,
-          }),
-        ]).start();
-      });
-    }, 3200);
-
-    return () => clearInterval(interval);
-  }, [phraseOpacity, phraseTranslateY]);
-
-  function scrollToNextSection() {
-    scrollRef.current?.scrollTo({
-      y: screenHeight,
-      animated: true,
-    });
-  }
 
   function goToProfilePublish(place: PlaceItem | null) {
     router.push({
@@ -491,12 +477,203 @@ export default function HomeScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: colors.bg }]}>
-      <StatusBar style="light" />
+      <StatusBar style={mode === "dark" ? "light" : "dark"} />
+
+      <SafeAreaView
+  edges={["top"]}
+  style={[
+    styles.headerSafe,
+    { backgroundColor: colors.bg, borderBottomColor: colors.border },
+  ]}
+>
+  {!searchOpen ? (
+    <View style={styles.headerRow}>
+      {/* Espaçador para manter a logo exatamente centralizada */}
+      <View style={styles.headerSide} />
+
+      <Text style={[styles.headerLogo, { color: colors.text }]}>
+        PROJETO X
+      </Text>
+      {/* <Image 120, 28 height: resizeMode="contain" source="{...}" style="{{" width: }}/> */}
+
+      <Pressable
+        onPress={() => setSearchOpen(true)}
+        hitSlop={10}
+        style={[styles.headerSide, styles.headerRight]}
+        accessibilityRole="button"
+        accessibilityLabel="Buscar lugares ou usuários"
+      >
+        <Ionicons name="search" size={22} color={colors.text} />
+      </Pressable>
+    </View>
+  ) : (
+    <View style={styles.searchHeaderRow}>
+      <View
+        style={[
+          styles.searchBar,
+          { backgroundColor: colors.card, borderColor: colors.border },
+        ]}
+      >
+        <Ionicons name="search" size={18} color={colors.muted} />
+        <TextInput
+          ref={searchInputRef}
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          placeholder="Buscar lugar ou @usuario..."
+          placeholderTextColor={colors.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          returnKeyType="search"
+          style={[styles.searchInput, { color: colors.text }]}
+        />
+        {searchQuery.length > 0 && (
+          <Pressable onPress={() => setSearchQuery("")} hitSlop={8}>
+            <Ionicons name="close-circle" size={18} color={colors.muted} />
+          </Pressable>
+        )}
+      </View>
+
+      <Pressable
+        onPress={closeSearch}
+        hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel="Fechar busca"
+      >
+        <Text style={[styles.searchCancelText, { color: colors.primary }]}>
+          Fechar
+        </Text>
+      </Pressable>
+    </View>
+  )}
+</SafeAreaView>
+
+{searchOpen && searchQuery.trim().length > 0 && (
+  <View
+    style={[
+      styles.searchResultsPanel,
+      { backgroundColor: colors.card, borderColor: colors.border },
+    ]}
+  >
+    {searchLoading ? (
+      <View style={styles.searchEmptyState}>
+        <ActivityIndicator size="small" color={colors.primary} />
+      </View>
+    ) : placeResults.length === 0 && profileResults.length === 0 ? (
+      <View style={styles.searchEmptyState}>
+        <Text style={[styles.searchEmptyText, { color: colors.muted }]}>
+          Nenhum lugar ou @ encontrado.
+        </Text>
+      </View>
+    ) : (
+      <ScrollView
+        keyboardShouldPersistTaps="handled"
+        style={{ maxHeight: 320 }}
+      >
+        {profileResults.length > 0 && (
+          <View style={styles.resultGroup}>
+            <Text style={[styles.resultGroupTitle, { color: colors.muted }]}>
+              Pessoas
+            </Text>
+            {profileResults.map((p) => (
+              <Pressable
+                key={p.id}
+                onPress={() => {
+                  closeSearch();
+                  handleOpenAuthorProfile(p.id);
+                }}
+                style={styles.resultItem}
+              >
+                {p.avatar_url ? (
+                  <Image
+                    source={{ uri: p.avatar_url }}
+                    style={styles.resultAvatar}
+                  />
+                ) : (
+                  <View
+                    style={[
+                      styles.resultAvatarFallback,
+                      { backgroundColor: colors.primary },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.resultAvatarText,
+                        { color: colors.primaryText },
+                      ]}
+                    >
+                      {getAuthorInitials(p)}
+                    </Text>
+                  </View>
+                )}
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[styles.resultTitle, { color: colors.text }]}
+                    numberOfLines={1}
+                  >
+                    {p.username ? `@${p.username}` : p.display_name || "morador"}
+                  </Text>
+                  {!!p.display_name && !!p.username && (
+                    <Text
+                      style={[styles.resultSub, { color: colors.muted }]}
+                      numberOfLines={1}
+                    >
+                      {p.display_name}
+                    </Text>
+                  )}
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        )}
+
+        {placeResults.length > 0 && (
+          <View style={styles.resultGroup}>
+            <Text style={[styles.resultGroupTitle, { color: colors.muted }]}>
+              Lugares
+            </Text>
+            {placeResults.map((place) => (
+              <Pressable
+                key={place.id}
+                onPress={() => {
+                  closeSearch();
+                  setSelectedPlace(place);
+                }}
+                style={styles.resultItem}
+              >
+                <View
+                  style={[
+                    styles.resultPlaceIcon,
+                    { backgroundColor: `${colors.primary}20` },
+                  ]}
+                >
+                  <Ionicons name="location" size={16} color={colors.primary} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text
+                    style={[styles.resultTitle, { color: colors.text }]}
+                    numberOfLines={1}
+                  >
+                    {place.name}
+                  </Text>
+                  <Text
+                    style={[styles.resultSub, { color: colors.muted }]}
+                    numberOfLines={1}
+                  >
+                    {place.location || "Praia Grande, SP"}
+                  </Text>
+                </View>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </ScrollView>
+    )}
+  </View>
+)}
 
       <ScrollView
         ref={scrollRef}
         showsVerticalScrollIndicator={false}
-        bounces={false}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -505,72 +682,14 @@ export default function HomeScreen() {
           />
         }
       >
-        {/* Seção 1: Hero */}
-<View style={[styles.hero, { height: screenHeight }]}>
-  <Image
-    source={{ uri: HERO_IMAGE_URI }}
-    resizeMode="cover"
-    style={styles.heroImage}
-  />
-  <View
-    pointerEvents="none"
-    style={[styles.heroBlueMask, { backgroundColor: colors.primary }]}
-  />
-  <LinearGradient
-    colors={["transparent", "transparent", colors.bg]}
-    locations={[0, 0.65, 1]}
-    pointerEvents="none"
-    style={styles.heroFade}
-  />
-
-  <SafeAreaView style={styles.heroSafeArea}>
-    <View style={styles.heroCenter}>
-      <Text style={styles.brandTitle}>PROJETO X</Text>
-
-      <Pressable
-        onPress={scrollToNextSection}
-        style={({ pressed }) => [styles.ctaRow, pressed && styles.ctaPressed]}
-        accessibilityRole="button"
-        accessibilityLabel="Rolar para a próxima seção"
-      >
-        <Animated.Text
-          style={[
-            styles.description,
-            {
-              opacity: phraseOpacity,
-              transform: [{ translateY: phraseTranslateY }],
-            },
-          ]}
-        >
-          {PHRASES[phraseIndex]}
-        </Animated.Text>
-
-        <Animated.Text
-          style={[
-            styles.arrow,
-            {
-              opacity: arrowOpacity,
-              transform: [{ translateY: arrowTranslateY }],
-            },
-          ]}
-        >
-          ↓
-        </Animated.Text>
-      </Pressable>
-    </View>
-  </SafeAreaView>
-</View>
-
-        {/* Seção 2: Catálogo em carrossel */}
-        <View
-          style={[
-            styles.nextSectionPlaceholder,
-            { backgroundColor: colors.bg },
-          ]}
+        {/* Seção 1 (no lugar da Hero): Destaques */}
+        <SafeAreaView
+          edges={["top"]}
+          style={[styles.highlightsSection, { backgroundColor: colors.bg }]}
         >
           <View style={styles.sectionHeader}>
             <Text style={[styles.placeholderTitle, { color: colors.text }]}>
-              Em destaque em PG
+              Destaques
             </Text>
             <Text style={[styles.placeholderText, { color: colors.muted }]}>
               Toque em um card para centralizar ou abrir.
@@ -584,9 +703,9 @@ export default function HomeScreen() {
               setSelectedPlace(place);
             }}
           />
-        </View>
+        </SafeAreaView>
 
-        {/* Seção 3: Feed vertical de divulgações */}
+        {/* Seção 2: Feed vertical de divulgações */}
         <View style={styles.feedSection}>
           <View style={styles.sectionHeader}>
             <Text style={[styles.placeholderTitle, { color: colors.text }]}>
@@ -808,6 +927,7 @@ export default function HomeScreen() {
             })
           )}
         </View>
+
       </ScrollView>
 
       <PlaceDetailsModal
@@ -843,69 +963,21 @@ const styles = StyleSheet.create({
   root: {
     flex: 1,
   },
-  hero: {
+  highlightsSection: {
     width: "100%",
-  },
-  heroSafeArea: {
-    flex: 1,
-    justifyContent: "center",
-    alignItems: "center",
-    paddingHorizontal: 24,
-  },
-  heroCenter: {
-    alignItems: "center",
-    gap: 16,
-  },
-  brandTitle: {
-    fontSize: 40,
-    fontWeight: "900",
-    letterSpacing: 4,
-    color: "#FFFFFF",
-    textAlign: "center",
-  },
-  ctaRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    maxWidth: 340,
-  },
-  ctaPressed: {
-    opacity: 0.75,
-  },
-  description: {
-    fontSize: 16,
-    lineHeight: 22,
-    fontWeight: "500",
-    color: "#FFFFFF",
-    textAlign: "center",
-    flexShrink: 1,
-  },
-  arrow: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: "#FFFFFF",
-  },
-  nextSectionPlaceholder: {
-    display: "flex",
-    width: "100%",
-    paddingTop: 48,
+    paddingTop: 12,
     paddingBottom: 16,
-    justifyContent: "center",
-    alignItems: "center",
     gap: 10,
   },
   placeholderTitle: {
     fontSize: 24,
     fontWeight: "800",
-    textAlign: "left",
+    textAlign: "center",
   },
   placeholderText: {
     fontSize: 15,
     lineHeight: 22,
-    textAlign: "left",
+    textAlign: "center",
     maxWidth: 340,
   },
   sectionHeader: {
@@ -1067,20 +1139,120 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
   },
-  hero: {
-  width: "100%",
+  headerSafe: {
+  borderBottomWidth: StyleSheet.hairlineWidth,
+  zIndex: 25,
+},
+headerRow: {
+  height: 52,
+  paddingHorizontal: 18,
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "space-between",
+},
+headerSide: {
+  width: 36,
+  justifyContent: "center",
+},
+headerRight: {
+  alignItems: "flex-end",
+},
+headerLogo: {
+  fontSize: 17,
+  fontWeight: "900",
+  letterSpacing: 2.2,
+},
+searchHeaderRow: {
+  height: 52,
+  paddingHorizontal: 16,
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 10,
+},
+searchBar: {
+  flex: 1,
+  height: 38,
+  borderRadius: 999,
+  borderWidth: 1,
+  paddingHorizontal: 12,
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 8,
+},
+searchInput: {
+  flex: 1,
+  fontSize: 14,
+  fontWeight: "600",
+  paddingVertical: 0,
+},
+searchCancelText: {
+  fontSize: 14,
+  fontWeight: "800",
+},
+searchResultsPanel: {
+  marginHorizontal: 16,
+  marginTop: 6,
+  borderRadius: 18,
+  borderWidth: 1,
   overflow: "hidden",
+  zIndex: 20,
 },
-heroImage: {
-  ...StyleSheet.absoluteFillObject,
-  width: "100%",
-  height: "100%",
+searchEmptyState: {
+  paddingVertical: 18,
+  paddingHorizontal: 16,
+  alignItems: "center",
 },
-heroBlueMask: {
-  ...StyleSheet.absoluteFillObject,
-  opacity: 0.55,
+searchEmptyText: {
+  fontSize: 13,
+  fontWeight: "600",
 },
-heroFade: {
-  ...StyleSheet.absoluteFillObject,
+resultGroup: {
+  paddingVertical: 8,
+},
+resultGroupTitle: {
+  fontSize: 11,
+  fontWeight: "800",
+  textTransform: "uppercase",
+  letterSpacing: 0.8,
+  paddingHorizontal: 14,
+  paddingBottom: 6,
+},
+resultItem: {
+  flexDirection: "row",
+  alignItems: "center",
+  gap: 10,
+  paddingHorizontal: 14,
+  paddingVertical: 9,
+},
+resultAvatar: {
+  width: 34,
+  height: 34,
+  borderRadius: 999,
+},
+resultAvatarFallback: {
+  width: 34,
+  height: 34,
+  borderRadius: 999,
+  alignItems: "center",
+  justifyContent: "center",
+},
+resultAvatarText: {
+  fontSize: 12,
+  fontWeight: "900",
+},
+resultPlaceIcon: {
+  width: 34,
+  height: 34,
+  borderRadius: 999,
+  alignItems: "center",
+  justifyContent: "center",
+},
+resultTitle: {
+  fontSize: 14,
+  fontWeight: "800",
+},
+resultSub: {
+  fontSize: 12,
+  fontWeight: "600",
 },
 });

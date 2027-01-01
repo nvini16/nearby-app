@@ -13,6 +13,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" />
       <Tabs.Screen name="explore" />
       <Tabs.Screen name="profile" />
+      <Tabs.Screen name="resenha" options={{ href: null }} />
     </Tabs>
   );
 }
